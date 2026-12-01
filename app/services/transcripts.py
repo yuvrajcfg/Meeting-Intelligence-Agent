@@ -15,9 +15,11 @@ from pypdf.errors import PdfReadError
 MAX_UPLOAD_BYTES = 10_000_000
 MAX_TRANSCRIPT_CHARACTERS = 1_000_000
 SUPPORTED_TRANSCRIPT_FORMATS = {".txt", ".md", ".pdf", ".docx", ".vtt"}
+_VTT_TIME = r"(?:\d{2,}:)?\d{2}:\d{2}(?:[.,]\d{1,3})?"
 _VTT_TIMESTAMP = re.compile(
-    r"^\s*((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})\s+-->"
+    rf"^\s*({_VTT_TIME})\s+-->\s*{_VTT_TIME}(?:\s+.*)?\s*$"
 )
+_VTT_STANDALONE_TIME = re.compile(rf"^\s*{_VTT_TIME}\s*$")
 
 
 class TranscriptExtractionError(ValueError):
@@ -26,6 +28,48 @@ class TranscriptExtractionError(ValueError):
 
 class UnsupportedTranscriptFormatError(TranscriptExtractionError):
     pass
+
+
+def _clean_vtt_caption(text: str) -> str:
+    text = re.sub(
+        r"<v(?:\.[^ >]+)?\s+([^>]+)>",
+        r"\1: ",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return unescape(re.sub(r"<[^>]+>", "", text)).strip()
+
+
+def _extract_vtt_fallback(lines: list[str]) -> str:
+    text: list[str] = []
+    line_index = 0
+
+    while line_index < len(lines):
+        line = lines[line_index].strip()
+        if not line:
+            line_index += 1
+            continue
+        if line.startswith(("NOTE", "STYLE", "REGION")):
+            line_index += 1
+            while line_index < len(lines) and lines[line_index].strip():
+                line_index += 1
+            continue
+        if (
+            line.startswith("WEBVTT")
+            or line.startswith(("Kind:", "Language:"))
+            or line.isdigit()
+            or "-->" in line
+            or _VTT_STANDALONE_TIME.match(line)
+        ):
+            line_index += 1
+            continue
+
+        caption = _clean_vtt_caption(line)
+        if caption:
+            text.append(caption)
+        line_index += 1
+
+    return "\n".join(text)
 
 
 def _extract_vtt(content: str) -> str:
@@ -55,18 +99,11 @@ def _extract_vtt(content: str) -> str:
             cue_lines.append(lines[line_index].strip())
             line_index += 1
         cue_text = " ".join(cue_lines)
-        cue_text = re.sub(
-            r"<v(?:\.[^ >]+)?\s+([^>]+)>",
-            r"\1: ",
-            cue_text,
-            flags=re.IGNORECASE,
-        )
-        cue_text = re.sub(r"<[^>]+>", "", cue_text)
-        cue_text = unescape(cue_text).strip()
+        cue_text = _clean_vtt_caption(cue_text)
         if cue_text:
             cues.append(f"{match.group(1)} {cue_text}")
 
-    return "\n".join(cues)
+    return "\n".join(cues) if cues else _extract_vtt_fallback(lines)
 
 
 def _extract_pdf(content: bytes) -> str:
@@ -108,14 +145,21 @@ def extract_transcript(filename: str, content: bytes) -> str:
         if extension in {".txt", ".md"}:
             transcript = content.decode("utf-8-sig")
         elif extension == ".vtt":
-            transcript = _extract_vtt(content.decode("utf-8-sig"))
+            encoding = (
+                "utf-16"
+                if content.startswith((b"\xff\xfe", b"\xfe\xff"))
+                else "utf-8-sig"
+            )
+            transcript = _extract_vtt(content.decode(encoding))
         elif extension == ".pdf":
             transcript = _extract_pdf(content)
         else:
             transcript = _extract_docx(content)
     except UnicodeDecodeError as error:
         raise TranscriptExtractionError(
-            "Text transcript files must use UTF-8 encoding."
+            "VTT files must use UTF-8 or BOM-marked UTF-16 encoding."
+            if extension == ".vtt"
+            else "Text transcript files must use UTF-8 encoding."
         ) from error
 
     transcript = transcript.strip()
