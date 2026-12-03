@@ -2,7 +2,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app.config import Settings
-from app.rag.answering import NO_ANSWER, SMALL_TALK, answer_question
+from app.rag.answer_generation import SMALL_TALK
+from app.rag.answering import NO_ANSWER, answer_question
 from app.repositories.protocols import MeetingRepository
 from app.schemas.chat import ChatRequest
 
@@ -16,8 +17,11 @@ class SmallTalkTests(unittest.TestCase):
         llm = Mock()
         llm.invoke.side_effect = list(SMALL_TALK.values())
         with (
-            patch("app.rag.answering.create_vector_store") as create_vector_store,
-            patch("app.rag.answering.create_chat_model", return_value=llm) as create_chat_model,
+            patch("app.rag.retrieval.create_vector_store") as create_vector_store,
+            patch(
+                "app.rag.answer_generation.create_chat_model",
+                return_value=llm,
+            ) as create_chat_model,
         ):
             for query, answer in SMALL_TALK.items():
                 with self.subTest(query=query):
@@ -44,7 +48,7 @@ class SmallTalkTests(unittest.TestCase):
         vector_store = Mock()
         vector_store.similarity_search.return_value = []
         with patch(
-            "app.rag.answering.create_vector_store",
+            "app.rag.retrieval.create_vector_store",
             return_value=vector_store,
         ) as create_vector_store:
             response = answer_question(

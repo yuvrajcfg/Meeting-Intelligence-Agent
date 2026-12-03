@@ -17,7 +17,6 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
     database_backend: Literal["memory", "sqlserver"] = "memory"
-    indexing_mode: Literal["local", "celery"] = "local"
     transcript_storage_directory: Path = Path("storage/transcripts")
     chroma_persist_directory: Path = Path("storage/chroma")
     sqlserver_connection_string: str | None = None
@@ -31,7 +30,6 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_top_p: float = Field(default=0.9, ge=0.0, le=1.0)
     llm_max_tokens: int = Field(default=1000, ge=1)
-    redis_url: str = "redis://localhost:6379/0"
     chroma_host: str | None = None
     chroma_port: int = Field(default=8001, ge=1, le=65535)
 

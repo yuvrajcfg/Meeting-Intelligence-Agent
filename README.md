@@ -20,7 +20,7 @@ other details without rereading long transcripts.
 - Handle common greetings and thanks with an LLM response without transcript retrieval.
 - Provide meeting CRUD, background indexing status, a browser chat, and API documentation.
 - Use local persistent ChromaDB and background indexing by default, with remote ChromaDB
-  and the Celery/Redis path available as optional modes.
+  available as an optional mode.
 
 Main endpoints:
 
@@ -58,7 +58,6 @@ there is no fixed similarity cutoff.
 - ChromaDB and LangChain Chroma
 - Custom REST clients for the embedding and chat providers
 - SQLAlchemy and pyodbc for the optional SQL Server repository
-- Celery and Redis for optional background indexing
 - `python-dotenv` for local environment configuration
 
 ## Project Structure
@@ -74,9 +73,20 @@ app/
 │       ├── health.py             # Health endpoint
 │       └── meetings.py           # CRUD, upload, reindex, and indexing-status endpoints
 ├── rag/
-│   ├── answering.py              # Retrieval, prompt construction, citations, and abstention
-│   ├── components.py             # Custom model clients, Chroma client, and vector store
-│   └── indexing.py               # Chunking and writing transcript documents to Chroma
+│   ├── answer_generation.py      # Prompt policy, history, and LLM answer generation
+│   ├── answering.py              # Coordinates retrieval, generation, and response assembly
+│   ├── chat_model.py              # Chat-provider adapter and model construction
+│   ├── embeddings.py              # Embedding-provider adapter and construction
+│   ├── errors.py                  # RAG provider and configuration errors
+│   ├── metadata.py                # Transcript chunk metadata normalization
+│   ├── rendering.py               # Chat source/context and ask-source formatting
+│   ├── retrieval.py               # Vector search and indexing-state filtering
+│   └── vector_store.py            # Chroma client and vector-store construction
+├── indexing/
+│   ├── background_tasks.py        # FastAPI background indexing and vector cleanup
+│   ├── chunking.py                # Transcript chunk splitting
+│   ├── ingestion.py               # Chunk metadata and Chroma ingestion
+│   └── status_tracking.py         # PENDING/PROCESSING/READY/FAILED transitions
 ├── evaluation.py                 # Offline retrieval and citation metrics
 ├── repositories/
 │   ├── protocols.py              # Meeting repository interface
@@ -87,13 +97,9 @@ app/
 │   ├── chat.py                   # Chat, history, and source models
 │   └── meeting.py                # Meeting CRUD and indexing-status models
 ├── services/
-│   ├── indexing.py               # Background/Celery indexing dispatch and vector cleanup
 │   └── transcripts.py            # Upload validation, local original storage, and extraction
 ├── static/
 │   └── index.html                # Browser chat and transcript-upload interface
-├── workers/
-│   ├── celery_app.py             # Celery configuration
-│   └── tasks.py                  # Background indexing and vector-cleanup tasks
 ├── config.py                     # Validated application and provider settings
 ├── exceptions.py                 # Application exceptions
 └── main.py                       # FastAPI app, repository setup, and static chat routes
@@ -104,7 +110,7 @@ evaluation/
 tests/
 ├── test_chat_provider.py         # Custom chat-provider and LCEL tests
 ├── test_embedding_provider.py    # Custom embedding-provider tests
-├── test_local_indexing.py        # Local and optional Celery indexing tests
+├── test_local_indexing.py        # Background/local indexing tests
 ├── test_transcript_storage.py    # Original-upload storage and upload API tests
 ├── test_rag_indexing.py          # Chroma chunk metadata tests
 ├── test_indexing_status_events.py # SSE indexing lifecycle tests
@@ -112,15 +118,15 @@ tests/
 ├── test_rag_small_talk.py        # Small-talk routing tests
 └── test_rag_sources.py           # Source metadata and evidence-response tests
 .env.example                      # Safe configuration template
-compose.yaml                      # Optional Redis and Chroma services
+compose.yaml                      # Optional Chroma service
 requirements.txt                  # Python dependencies
 ```
 
 The meeting routes validate and persist meeting records through the repository. The
-indexing service selects local or Celery execution, then `rag/indexing.py` chunks and
-stores documents. At question time, `rag/answering.py` retrieves and validates sources
-before calling the configured LLM. API schemas and the static chat UI control how answers
-and citations are returned and displayed.
+`app/indexing/` package handles chunking, ingestion, status tracking, and FastAPI background
+execution. At question time, `rag/answering.py` coordinates retrieval, rendering, and
+answer generation. API schemas and the static chat UI control how answers and citations
+are returned and displayed.
 
 ## Indexing Flow
 
@@ -140,6 +146,9 @@ and citations are returned and displayed.
 7. Chunks, vectors, and metadata (`meeting_id`, title/date, original filename/type/size,
    upload/index timestamps, status, chunk count, errors, file paths, and Chroma collection)
    are stored in the `meeting_transcripts` collection under `storage/chroma` by default.
+
+The `app/indexing/` package separates chunk creation, Chroma ingestion, status tracking,
+and FastAPI background execution.
 
 The built-in indexer records meeting title, date, chunk index, and indexing task ID.
 Speaker and timestamp are shown in citations only if those fields are present in document
@@ -184,7 +193,6 @@ is ignored by Git; do not commit provider keys or connection strings.
 | `API_V1_PREFIX` | Prefix for API routes | `/api/v1` |
 | `DATABASE_BACKEND` | `memory` or `sqlserver` meeting repository | `memory` |
 | `SQLSERVER_CONNECTION_STRING` | SQL Server connection; required for `sqlserver` | — |
-| `INDEXING_MODE` | `local` or `celery` indexing | `local` |
 | `LLM_API_KEY` | Chat provider key, sent as `X-API-KEY` | — |
 | `LLM_BASE_URL` | Complete chat endpoint URL; sent unchanged | — |
 | `LLM_MODEL` | Chat model identifier | `gpt-5-2-chat` |
@@ -195,7 +203,6 @@ is ignored by Git; do not commit provider keys or connection strings.
 | `EMBEDDING_API_URL` | Complete embeddings endpoint URL | — |
 | `EMBEDDING_BASE_URL` | Legacy alternative; `/embeddings` is appended unless already present | — |
 | `EMBEDDING_DIMENSIONS` | Expected and requested vector dimensions | `736` |
-| `REDIS_URL` | Celery broker and result backend in `celery` mode | `redis://localhost:6379/0` |
 | `TRANSCRIPT_STORAGE_DIRECTORY` | Directory for original uploaded files | `storage/transcripts` |
 | `CHROMA_PERSIST_DIRECTORY` | Local persistent ChromaDB directory | `storage/chroma` |
 | `CHROMA_HOST` | Optional remote ChromaDB host; when set, use remote mode | — |
@@ -208,9 +215,9 @@ endpoints and keys according to your provider's documentation.
 
 ## Run Locally
 
-The default `INDEXING_MODE=local` indexes in a FastAPI background task. Redis, Celery, and
-a separate ChromaDB service are not needed. Uploaded originals and the ChromaDB database
-are stored locally; the configured model-provider endpoints must be reachable.
+Indexing runs in a FastAPI background task. A separate ChromaDB service is optional.
+Uploaded originals and the ChromaDB database are stored locally; the configured
+model-provider endpoints must be reachable.
 
 ### 1. Create a virtual environment and install dependencies
 
@@ -244,17 +251,6 @@ meeting CRUD records when the FastAPI process stops; use `DATABASE_BACKEND=sqlse
 meeting records and status must also survive restarts. Existing remote ChromaDB deployments
 can be selected by setting `CHROMA_HOST` and `CHROMA_PORT`.
 
-### Optional: Celery and Redis
-
-To enable background indexing, set `INDEXING_MODE=celery`, then start Redis and ChromaDB
-(for example, with `docker compose up -d`). Start the worker in another terminal:
-
-```powershell
-python -m celery -A app.workers.celery_app:celery_app worker --pool=solo --loglevel=info
-```
-
-Start FastAPI as above. The Celery mode uses `REDIS_URL` for job queuing and status.
-
 ### Optional: SQL Server
 
 Run [`sql/001_meetings.sql`](./sql/001_meetings.sql) against the target database, set
@@ -283,7 +279,7 @@ python -m unittest discover -s tests -v
 
 - The default in-memory meeting repository loses meeting CRUD records on restart, although
   local transcript files and ChromaDB vectors persist. The current embedding adapter sends
-  one text per provider request. Celery/Redis support is implemented but disabled by default.
+  one text per provider request. Local background indexing runs in the FastAPI process.
 - Blob Storage and shared-drive ingestion are not implemented.
 - Speaker and timestamp metadata are not currently extracted by the built-in indexer.
 - PDF OCR is not supported; PDFs need extractable text.
@@ -293,8 +289,8 @@ python -m unittest discover -s tests -v
 
 ## Future Enhancements
 
-- Use SQL Server for durable meeting records and enable Redis/Celery background indexing
-  for production workloads.
+- Use SQL Server for durable meeting records and consider a dedicated task queue if
+  distributed background processing is required.
 - Add Blob Storage and shared-drive integrations.
 - Add authentication and authorization.
 - Extract speaker and timestamp metadata during transcript ingestion.

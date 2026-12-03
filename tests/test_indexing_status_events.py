@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_meeting_repository
 from app.api.routes.meetings import router as meetings_router
-from app.config import Settings
 from app.repositories.meeting_repository import InMemoryMeetingRepository
 from app.schemas.meeting import MeetingCreate
 
@@ -26,13 +25,10 @@ class IndexingStatusEventTests(unittest.TestCase):
         application = FastAPI()
         application.include_router(meetings_router, prefix="/api/v1")
         application.dependency_overrides[get_meeting_repository] = lambda: repository
-        settings = Settings(_env_file=None, indexing_mode="local")
-
         async def finish_indexing(_: float) -> None:
             repository.set_indexing_status(meeting.id, task_id, "ready")
 
         with (
-            patch("app.api.routes.meetings.get_settings", return_value=settings),
             patch(
                 "app.api.routes.meetings.asyncio",
                 SimpleNamespace(sleep=finish_indexing),

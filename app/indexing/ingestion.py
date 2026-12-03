@@ -2,13 +2,13 @@ from datetime import datetime
 from uuid import UUID
 
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.config import Settings
-from app.rag.components import CHROMA_COLLECTION_NAME, create_vector_store
+from app.indexing.chunking import chunk_transcript
+from app.rag.vector_store import CHROMA_COLLECTION_NAME, create_vector_store
 
 
-def index_transcript(
+def ingest_transcript(
     *,
     settings: Settings,
     meeting_id: int,
@@ -24,12 +24,7 @@ def index_transcript(
     original_file_path: str | None = None,
     cleaned_text_path: str | None = None,
 ) -> int:
-    splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
-        encoding_name="cl100k_base",
-        chunk_size=500,
-        chunk_overlap=75,
-    )
-    chunks = splitter.split_text(transcript)
+    chunks = chunk_transcript(transcript)
     if not chunks:
         return 0
 

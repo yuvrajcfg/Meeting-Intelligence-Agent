@@ -3,11 +3,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.api.dependencies import get_meeting_repository
 from app.config import get_settings
 from app.rag.answering import answer_question
-from app.rag.components import (
+from app.rag.errors import (
     RAGConfigurationError,
-    RAGDependencyError,
     RAGProviderError,
 )
+from app.rag.rendering import render_ask_sources
 from app.repositories.protocols import MeetingRepository
 from app.schemas.ask import AskRequest, AskResponse
 from app.schemas.chat import ChatRequest
@@ -43,27 +43,12 @@ def ask_question(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(error),
         ) from error
-    except RAGDependencyError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(error),
-        ) from error
     except RAGProviderError as error:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(error),
         ) from error
-    sources = []
-    for source in response.sources:
-        source_fields = [f"[{source.source_id}] {source.meeting_title}"]
-        if source.chunk_index is not None:
-            source_fields.append(f"Chunk {source.chunk_index}")
-        if source.speaker_name:
-            source_fields.append(source.speaker_name)
-        if source.timestamp:
-            source_fields.append(source.timestamp)
-        source_text = " | ".join(source_fields)
-        if source.excerpt is not None:
-            source_text = f"{source_text}\nEvidence: {source.excerpt}"
-        sources.append(source_text)
-    return AskResponse(answer=response.answer, sources=sources)
+    return AskResponse(
+        answer=response.answer,
+        sources=render_ask_sources(response.sources),
+    )

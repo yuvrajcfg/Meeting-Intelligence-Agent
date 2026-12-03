@@ -22,13 +22,13 @@ from fastapi.responses import StreamingResponse
 
 from app.api.dependencies import get_meeting_repository
 from app.config import get_settings
-from app.rag.components import CHROMA_COLLECTION_NAME
+from app.rag.vector_store import CHROMA_COLLECTION_NAME
 from app.repositories.protocols import MeetingRepository as MeetingRepositoryProtocol
-from app.services.indexing import (
+from app.indexing.background_tasks import (
     cleanup_meeting_vectors,
-    get_meeting_index_status,
     start_meeting_index,
 )
+from app.indexing.status_tracking import get_meeting_index_status
 from app.services.transcripts import (
     MAX_UPLOAD_BYTES,
     TranscriptExtractionError,
@@ -172,7 +172,6 @@ def list_meeting_index_status(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> MeetingIndexSummaryListResponse:
     items, total = repository.list_index_status(offset=offset, limit=limit)
-    settings = get_settings()
     resolved_items = []
     for item in items:
         status_response = get_meeting_index_status(
@@ -180,7 +179,6 @@ def list_meeting_index_status(
             item.indexing_task_id,
             item.indexing_status,
             item.indexing_error,
-            settings,
         )
         resolved_items.append(
             item.model_copy(
@@ -216,7 +214,6 @@ def stream_meeting_indexing_status(
                 meeting.indexing_task_id,
                 meeting.indexing_status,
                 meeting.indexing_error,
-                get_settings(),
             )
             serialized_payload = json.dumps(
                 status_response.model_dump(mode="json")
@@ -263,7 +260,6 @@ def get_meeting_indexing_status(
         meeting.indexing_task_id,
         meeting.indexing_status,
         meeting.indexing_error,
-        get_settings(),
     )
 
 
@@ -315,8 +311,6 @@ def delete_meeting(
             "vector_cleanup_status": (
                 "failed"
                 if error
-                else "queued"
-                if settings.indexing_mode == "celery"
                 else "deleted"
             ),
             "vector_cleanup_error": error,

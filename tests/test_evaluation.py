@@ -55,12 +55,16 @@ class RetrievalEvaluationTests(unittest.TestCase):
             ],
         )
         with (
-            patch("app.evaluation.create_vector_store") as create_vector_store,
+            patch("app.evaluation.search_documents", return_value=documents) as search,
             patch("app.evaluation.answer_question", return_value=response) as answer,
         ):
-            create_vector_store.return_value.similarity_search.return_value = documents
             result = evaluate_dataset(dataset, settings=settings)
 
+        search.assert_called_once_with(
+            "Who owns the action?",
+            settings,
+            top_k=2,
+        )
         answer.assert_called_once()
         self.assertEqual(
             answer.call_args.kwargs["retrieved_documents"],

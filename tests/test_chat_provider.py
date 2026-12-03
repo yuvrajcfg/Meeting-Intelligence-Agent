@@ -6,7 +6,8 @@ from langchain_core.prompts import ChatPromptTemplate
 from pydantic import SecretStr
 
 from app.config import Settings
-from app.rag.components import CustomLLM, RAGProviderError, create_chat_model
+from app.rag.chat_model import CustomLLM, create_chat_model
+from app.rag.errors import RAGProviderError
 
 
 class CustomLLMTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class CustomLLMTests(unittest.TestCase):
         response.raise_for_status.return_value = None
 
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.chat_model.requests.post",
             return_value=response,
         ) as post:
             answer = self.llm.invoke("Question", stop=["END"])
@@ -65,7 +66,7 @@ class CustomLLMTests(unittest.TestCase):
         }
         response.raise_for_status.return_value = None
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.chat_model.requests.post",
             return_value=response,
         ) as post:
             create_chat_model(settings).invoke("Question")
@@ -87,7 +88,7 @@ class CustomLLMTests(unittest.TestCase):
         )
 
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.chat_model.requests.post",
             return_value=response,
         ) as post:
             answer = chain.invoke({"question": "What was decided?"})
@@ -100,7 +101,7 @@ class CustomLLMTests(unittest.TestCase):
     def test_surfaces_provider_404(self) -> None:
         response = Mock(status_code=404)
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.chat_model.requests.post",
             return_value=response,
         ):
             with self.assertRaisesRegex(RAGProviderError, "HTTP 404"):
@@ -111,7 +112,7 @@ class CustomLLMTests(unittest.TestCase):
         response.json.return_value = {"choices": []}
         response.raise_for_status.return_value = None
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.chat_model.requests.post",
             return_value=response,
         ):
             with self.assertRaisesRegex(RAGProviderError, "first choice"):

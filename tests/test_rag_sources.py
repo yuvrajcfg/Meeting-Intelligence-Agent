@@ -58,10 +58,13 @@ class RagSourceResponseTests(unittest.TestCase):
     def _answer_request(self, question: str):
         with (
             patch(
-                "app.rag.answering.create_vector_store",
+                "app.rag.retrieval.create_vector_store",
                 return_value=self.vector_store,
             ),
-            patch("app.rag.answering.create_chat_model", return_value=self.model),
+            patch(
+                "app.rag.answer_generation.create_chat_model",
+                return_value=self.model,
+            ),
         ):
             return answer_question(
                 request=ChatRequest(question=question),
@@ -108,10 +111,13 @@ class RagSourceResponseTests(unittest.TestCase):
         repository_after_restart = InMemoryMeetingRepository()
         with (
             patch(
-                "app.rag.answering.create_vector_store",
+                "app.rag.retrieval.create_vector_store",
                 return_value=self.vector_store,
             ),
-            patch("app.rag.answering.create_chat_model", return_value=self.model),
+            patch(
+                "app.rag.answer_generation.create_chat_model",
+                return_value=self.model,
+            ),
         ):
             response = answer_question(
                 request=ChatRequest(question="Who owns the task?"),

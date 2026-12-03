@@ -4,11 +4,8 @@ from unittest.mock import Mock, call, patch
 from pydantic import SecretStr
 
 from app.config import Settings
-from app.rag.components import (
-    CustomEmbeddings,
-    RAGProviderError,
-    create_embeddings,
-)
+from app.rag.embeddings import CustomEmbeddings, create_embeddings
+from app.rag.errors import RAGProviderError
 
 
 class CustomEmbeddingsTests(unittest.TestCase):
@@ -40,7 +37,7 @@ class CustomEmbeddingsTests(unittest.TestCase):
 
         texts = ["t0", "t1"]
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.embeddings.requests.post",
             side_effect=make_response,
         ) as post:
             result = self.embeddings.embed_documents(texts)
@@ -75,7 +72,7 @@ class CustomEmbeddingsTests(unittest.TestCase):
         }
         response.raise_for_status.return_value = None
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.embeddings.requests.post",
             return_value=response,
         ):
             self.assertEqual(self.embeddings.embed_query("question"), vector)
@@ -83,7 +80,7 @@ class CustomEmbeddingsTests(unittest.TestCase):
     def test_surfaces_provider_404(self) -> None:
         response = Mock(status_code=404)
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.embeddings.requests.post",
             return_value=response,
         ):
             with self.assertRaisesRegex(RAGProviderError, "HTTP 404"):
@@ -94,7 +91,7 @@ class CustomEmbeddingsTests(unittest.TestCase):
         response.json.return_value = [[0.1]]
         response.raise_for_status.return_value = None
         with patch(
-            "app.rag.components.requests.post",
+            "app.rag.embeddings.requests.post",
             return_value=response,
         ):
             with self.assertRaisesRegex(RAGProviderError, "736"):
@@ -133,7 +130,7 @@ class CustomEmbeddingsTests(unittest.TestCase):
             ),
         ):
             with patch(
-                "app.rag.components.requests.post",
+                "app.rag.embeddings.requests.post",
                 return_value=response,
             ) as post:
                 create_embeddings(settings).embed_query("question")

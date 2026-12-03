@@ -3,9 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.api.dependencies import get_meeting_repository
 from app.config import get_settings
 from app.rag.answering import answer_question
-from app.rag.components import (
+from app.rag.errors import (
     RAGConfigurationError,
-    RAGDependencyError,
     RAGProviderError,
 )
 from app.repositories.protocols import MeetingRepository
@@ -38,11 +37,6 @@ def chat(
             settings=get_settings(),
         )
     except RAGConfigurationError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(error),
-        ) from error
-    except RAGDependencyError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(error),

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.config import Settings, get_settings
 from app.rag.answering import answer_question
-from app.rag.components import create_vector_store
+from app.rag.retrieval import search_documents
 from app.repositories.meeting_repository import InMemoryMeetingRepository
 from app.schemas.chat import ChatRequest
 
@@ -46,12 +46,15 @@ def evaluate_dataset(
     *,
     settings: Settings,
 ) -> dict[str, object]:
-    vector_store = create_vector_store(settings)
     repository = InMemoryMeetingRepository()
     case_results: list[dict[str, object]] = []
 
     for case in dataset.cases:
-        documents = vector_store.similarity_search(case.query, k=dataset.top_k)
+        documents = search_documents(
+            case.query,
+            settings,
+            top_k=dataset.top_k,
+        )
         retrieved_ids = [
             chunk_id
             for document in documents

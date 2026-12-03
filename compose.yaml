@@ -1,12 +1,4 @@
 services:
-  redis:
-    image: redis:7-alpine
-    command: redis-server --appendonly yes
-    ports:
-      - "127.0.0.1:6379:6379"
-    volumes:
-      - redis-data:/data
-
   chroma:
     image: chromadb/chroma:1.5.9
     environment:
@@ -19,5 +11,4 @@ services:
       - chroma-data:/chroma/chroma
 
 volumes:
-  redis-data:
   chroma-data:

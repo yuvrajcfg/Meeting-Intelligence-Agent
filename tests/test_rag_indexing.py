@@ -4,25 +4,26 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from app.config import Settings
-from app.rag.indexing import index_transcript
+from app.indexing.ingestion import ingest_transcript
 
 
 class TranscriptChunkMetadataTests(unittest.TestCase):
     def test_indexed_chunks_include_upload_and_indexing_metadata(self) -> None:
         uploaded_at = datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc)
         indexed_at = datetime(2026, 11, 27, 8, 1, tzinfo=timezone.utc)
-        splitter = Mock()
-        splitter.split_text.return_value = ["First chunk.", "Second chunk."]
         vector_store = Mock()
 
         with (
             patch(
-                "app.rag.indexing.RecursiveCharacterTextSplitter.from_tiktoken_encoder",
-                return_value=splitter,
+                "app.indexing.ingestion.chunk_transcript",
+                return_value=["First chunk.", "Second chunk."],
             ),
-            patch("app.rag.indexing.create_vector_store", return_value=vector_store),
+            patch(
+                "app.indexing.ingestion.create_vector_store",
+                return_value=vector_store,
+            ),
         ):
-            chunk_count = index_transcript(
+            chunk_count = ingest_transcript(
                 settings=Settings(_env_file=None),
                 meeting_id=17,
                 task_id=uuid4(),

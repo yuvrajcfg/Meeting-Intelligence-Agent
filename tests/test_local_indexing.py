@@ -7,30 +7,30 @@ from unittest.mock import Mock, patch
 from fastapi import BackgroundTasks
 
 from app.config import Settings
-from app.rag.components import create_chroma_client
+from app.rag.vector_store import create_chroma_client
 from app.repositories.meeting_repository import InMemoryMeetingRepository
 from app.schemas.meeting import MeetingCreate
-from app.services.indexing import (
+from app.indexing.background_tasks import (
     cleanup_meeting_vectors,
-    get_meeting_index_status,
     start_meeting_index,
 )
+from app.indexing.status_tracking import get_meeting_index_status
 
 
 class LocalIndexingTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.settings = Settings(_env_file=None, indexing_mode="local")
+        self.settings = Settings(_env_file=None)
         self.repository = InMemoryMeetingRepository()
         self.meeting = self.repository.create(
             MeetingCreate(title="Planning", transcript="Discuss launch."),
             uuid4(),
         )
 
-    def test_local_mode_indexes_and_sets_status_without_enqueueing(self) -> None:
-        with (
-            patch("app.services.indexing.index_transcript", return_value=1) as index,
-            patch("app.services.indexing.enqueue_meeting_index") as enqueue,
-        ):
+    def test_indexing_sets_status_and_stores_chunks(self) -> None:
+        with patch(
+            "app.indexing.background_tasks.ingest_transcript",
+            return_value=1,
+        ) as index:
             result = start_meeting_index(
                 self.repository,
                 self.meeting,
@@ -42,7 +42,6 @@ class LocalIndexingTests(unittest.TestCase):
         self.assertEqual(result.chunk_count, 1)
         self.assertIsNotNone(result.indexed_at)
         index.assert_called_once()
-        enqueue.assert_not_called()
 
     def test_local_index_can_run_as_background_task(self) -> None:
         background_tasks = BackgroundTasks()
@@ -55,7 +54,7 @@ class LocalIndexingTests(unittest.TestCase):
             return 1
 
         with patch(
-            "app.services.indexing.index_transcript",
+            "app.indexing.background_tasks.ingest_transcript",
             side_effect=verify_processing_status,
         ) as index:
             result = start_meeting_index(
@@ -76,10 +75,10 @@ class LocalIndexingTests(unittest.TestCase):
     def test_local_index_failure_is_reported_in_meeting_status(self) -> None:
         with (
             patch(
-                "app.services.indexing.index_transcript",
+                "app.indexing.background_tasks.ingest_transcript",
                 side_effect=RuntimeError("provider unavailable"),
             ),
-            self.assertLogs("app.services.indexing", level="ERROR"),
+            self.assertLogs("app.indexing.background_tasks", level="ERROR"),
         ):
             result = start_meeting_index(
                 self.repository,
@@ -91,31 +90,12 @@ class LocalIndexingTests(unittest.TestCase):
         self.assertIn("RuntimeError", result.indexing_error or "")
         self.assertEqual(result.error_message, result.indexing_error)
 
-    def test_celery_mode_keeps_existing_enqueue_path(self) -> None:
-        settings = Settings(_env_file=None, indexing_mode="celery")
-        with patch(
-            "app.services.indexing.enqueue_meeting_index",
-            return_value=self.meeting,
-        ) as enqueue:
-            result = start_meeting_index(
-                self.repository,
-                self.meeting,
-                settings,
-            )
-
-        self.assertIs(result, self.meeting)
-        enqueue.assert_called_once_with(
-            self.repository,
-            self.meeting,
-            settings,
-        )
-
     def test_local_vector_cleanup_is_synchronous(self) -> None:
         collection = Mock()
         client = Mock()
         client.get_or_create_collection.return_value = collection
         with patch(
-            "app.services.indexing.create_chroma_client",
+            "app.indexing.background_tasks.create_chroma_client",
             return_value=client,
         ):
             task_id, error = cleanup_meeting_vectors(7, self.settings)
@@ -124,18 +104,15 @@ class LocalIndexingTests(unittest.TestCase):
         self.assertIsNone(error)
         collection.delete.assert_called_once_with(where={"meeting_id": 7})
 
-    def test_local_status_does_not_query_celery(self) -> None:
-        with patch("app.services.indexing.AsyncResult") as async_result:
-            result = get_meeting_index_status(
-                7,
-                uuid4(),
-                "pending",
-                None,
-                self.settings,
-            )
+    def test_status_uses_repository_state_without_external_broker(self) -> None:
+        result = get_meeting_index_status(
+            7,
+            uuid4(),
+            "pending",
+            None,
+        )
 
         self.assertEqual(result.status, "pending")
-        async_result.assert_not_called()
 
     def test_chroma_data_is_available_from_a_new_persistent_client(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

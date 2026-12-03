@@ -5,12 +5,10 @@ langchain
 python-dotenv
 SQLAlchemy>=2.0,<3.0
 pyodbc>=5.2,<6.0
-celery[redis]>=5.4,<6.0
 chromadb>=0.6,<2.0
 langchain-chroma>=0.2,<2.0
 langchain-core>=0.3,<2.0
 langchain-text-splitters>=0.3,<2.0
-redis>=5.0,<7.0
 tiktoken>=0.9,<1.0
 python-multipart>=0.0.20,<1.0
 pypdf>=5.0,<7.0
