@@ -7,9 +7,11 @@ from unittest.mock import Mock, patch
 from fastapi import BackgroundTasks
 
 from app.config import Settings
+from app.rag.retrieval import retrieve_documents
 from app.rag.vector_store import create_chroma_client
 from app.repositories.meeting_repository import InMemoryMeetingRepository
 from app.schemas.meeting import MeetingCreate
+from langchain_core.documents import Document
 from app.indexing.background_tasks import (
     cleanup_meeting_vectors,
     start_meeting_index,
@@ -113,6 +115,35 @@ class LocalIndexingTests(unittest.TestCase):
         )
 
         self.assertEqual(result.status, "pending")
+
+    def test_restored_meeting_keeps_vector_task_id_for_retrieval(self) -> None:
+        restored_repository = InMemoryMeetingRepository()
+        restored_record = self.meeting.model_copy(
+            update={"id": 9, "indexing_status": "ready", "status": "ready"}
+        )
+        restored_repository.restore(restored_record)
+
+        retrieved = retrieve_documents(
+            question="launch",
+            repository=restored_repository,
+            settings=self.settings,
+            documents=[
+                Document(
+                    page_content="Discuss launch.",
+                    metadata={
+                        "meeting_id": 9,
+                        "indexing_task_id": str(self.meeting.indexing_task_id),
+                    },
+                )
+            ],
+        )
+
+        self.assertEqual(len(retrieved), 1)
+        next_record = restored_repository.create(
+            MeetingCreate(title="Next", transcript="Another meeting."),
+            uuid4(),
+        )
+        self.assertEqual(next_record.id, 10)
 
     def test_chroma_data_is_available_from_a_new_persistent_client(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
