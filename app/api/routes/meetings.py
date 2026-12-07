@@ -1,7 +1,9 @@
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path as FilePath
 from time import monotonic
 from typing import Annotated
@@ -31,6 +33,7 @@ from app.indexing.background_tasks import (
 from app.indexing.status_tracking import get_meeting_index_status
 from app.services.transcripts import (
     MAX_UPLOAD_BYTES,
+    MAX_UPLOAD_FILES,
     TranscriptExtractionError,
     UnsupportedTranscriptFormatError,
     extract_transcript,
@@ -49,10 +52,146 @@ from app.schemas.meeting import (
 )
 
 router = APIRouter(prefix="/meetings")
+logger = logging.getLogger(__name__)
 RepositoryDependency = Annotated[
     MeetingRepositoryProtocol,
     Depends(get_meeting_repository),
 ]
+
+
+@dataclass(frozen=True)
+class PreparedTranscriptUpload:
+    filename: str
+    title: str
+    content: bytes
+    transcript: str
+
+
+async def _prepare_transcript_uploads(
+    files: list[UploadFile],
+) -> list[PreparedTranscriptUpload]:
+    try:
+        if not files:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Select at least one transcript file.",
+            )
+        if len(files) > MAX_UPLOAD_FILES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Upload no more than {MAX_UPLOAD_FILES} files at once.",
+            )
+
+        prepared: list[PreparedTranscriptUpload] = []
+        for file in files:
+            filename = file.filename or ""
+            original_name = FilePath(filename).name
+            title = FilePath(original_name).stem.strip()
+            if not title or len(title) > 200 or len(original_name) > 255:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        "Each uploaded filename must produce a title of 1 to 200 "
+                        "characters and be no longer than 255 characters."
+                    ),
+                )
+
+            content = await file.read(MAX_UPLOAD_BYTES + 1)
+            if len(content) > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f'"{original_name}" exceeds the 10 MB per-file limit.',
+                )
+            try:
+                transcript = extract_transcript(filename, content)
+            except UnsupportedTranscriptFormatError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                    detail=f'"{original_name}": {error}',
+                ) from error
+            except TranscriptExtractionError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f'"{original_name}": {error}',
+                ) from error
+            prepared.append(
+                PreparedTranscriptUpload(
+                    filename=original_name,
+                    title=title,
+                    content=content,
+                    transcript=transcript,
+                )
+            )
+        return prepared
+    finally:
+        for file in files:
+            await file.close()
+
+
+def _remove_stored_uploads(paths: list[FilePath]) -> None:
+    for path in reversed(paths):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("Could not remove incomplete transcript file %s", path)
+
+
+async def _upload_transcripts(
+    files: list[UploadFile],
+    repository: MeetingRepositoryProtocol,
+    background_tasks: BackgroundTasks,
+) -> list[MeetingResponse]:
+    prepared_uploads = await _prepare_transcript_uploads(files)
+    settings = get_settings()
+    created_records: list[MeetingResponse] = []
+    stored_paths: list[FilePath] = []
+
+    try:
+        for upload in prepared_uploads:
+            record = repository.create(
+                MeetingCreate(title=upload.title, transcript=upload.transcript),
+                uuid4(),
+            )
+            created_records.append(record)
+            original_file_path = store_original_transcript(
+                meeting_id=record.id,
+                filename=upload.filename,
+                content=upload.content,
+                storage_directory=settings.transcript_storage_directory,
+            )
+            stored_paths.append(original_file_path)
+            cleaned_text_path = store_cleaned_transcript(
+                original_file_path=original_file_path,
+                transcript=upload.transcript,
+            )
+            stored_paths.append(cleaned_text_path)
+            repository.set_upload_metadata(
+                record.id,
+                MeetingUploadMetadata(
+                    file_name=upload.filename,
+                    file_type=FilePath(upload.filename).suffix.lower(),
+                    file_size=len(upload.content),
+                    uploaded_at=datetime.now(timezone.utc),
+                    original_file_path=str(original_file_path),
+                    cleaned_text_path=str(cleaned_text_path),
+                    chroma_collection=CHROMA_COLLECTION_NAME,
+                ),
+            )
+    except Exception as error:
+        _remove_stored_uploads(stored_paths)
+        for record in reversed(created_records):
+            repository.delete(record.id)
+        if isinstance(error, OSError):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="The original transcript could not be stored locally.",
+            ) from error
+        raise
+
+    return [
+        start_meeting_index(repository, record, settings, background_tasks)
+        for record in created_records
+    ]
 
 
 @router.post(
@@ -79,76 +218,21 @@ async def upload_meeting(
     background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File(...)],
 ) -> MeetingResponse:
-    filename = file.filename or ""
-    original_name = FilePath(filename).name
-    title = FilePath(original_name).stem.strip()
-    if not title or len(title) > 200 or len(original_name) > 255:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                "The uploaded filename must produce a title of 1 to 200 characters "
-                "and be no longer than 255 characters."
-            ),
-        )
+    meetings = await _upload_transcripts([file], repository, background_tasks)
+    return meetings[0]
 
-    try:
-        content = await file.read(MAX_UPLOAD_BYTES + 1)
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail="Uploaded files must be 10 MB or smaller.",
-            )
-        try:
-            transcript = extract_transcript(filename, content)
-        except UnsupportedTranscriptFormatError as error:
-            raise HTTPException(
-                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                detail=str(error),
-            ) from error
-        except TranscriptExtractionError as error:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=str(error),
-            ) from error
-    finally:
-        await file.close()
 
-    meeting = MeetingCreate(
-        title=title,
-        transcript=transcript,
-    )
-    record = repository.create(meeting, uuid4())
-    settings = get_settings()
-    try:
-        original_file_path = store_original_transcript(
-            meeting_id=record.id,
-            filename=original_name,
-            content=content,
-            storage_directory=settings.transcript_storage_directory,
-        )
-        cleaned_text_path = store_cleaned_transcript(
-            original_file_path=original_file_path,
-            transcript=transcript,
-        )
-    except OSError as error:
-        repository.delete(record.id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="The original transcript could not be stored locally.",
-        ) from error
-    repository.set_upload_metadata(
-        record.id,
-        MeetingUploadMetadata(
-            file_name=original_name,
-            file_type=FilePath(original_name).suffix.lower(),
-            file_size=len(content),
-            uploaded_at=datetime.now(timezone.utc),
-            original_file_path=str(original_file_path),
-            cleaned_text_path=str(cleaned_text_path),
-            chroma_collection=CHROMA_COLLECTION_NAME,
-        ),
-    )
-    return start_meeting_index(repository, record, settings, background_tasks)
+@router.post(
+    "/upload/batch",
+    response_model=list[MeetingResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_multiple_meetings(
+    repository: RepositoryDependency,
+    background_tasks: BackgroundTasks,
+    files: Annotated[list[UploadFile], File(...)],
+) -> list[MeetingResponse]:
+    return await _upload_transcripts(files, repository, background_tasks)
 
 
 @router.get("", response_model=MeetingListResponse)

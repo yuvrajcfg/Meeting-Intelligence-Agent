@@ -13,6 +13,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 MAX_UPLOAD_BYTES = 10_000_000
+MAX_UPLOAD_FILES = 5
 MAX_TRANSCRIPT_CHARACTERS = 1_000_000
 SUPPORTED_TRANSCRIPT_FORMATS = {".txt", ".md", ".pdf", ".docx", ".vtt"}
 _VTT_TIME = r"(?:\d{2,}:)?\d{2}:\d{2}(?:[.,]\d{1,3})?"

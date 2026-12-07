@@ -6,7 +6,8 @@ other details without rereading long transcripts.
 
 ## Features
 
-- Upload `.txt`, `.md`, `.pdf`, `.docx`, and `.vtt` transcripts, up to 10 MB.
+- Upload up to five `.txt`, `.md`, `.pdf`, `.docx`, or `.vtt` transcripts at once,
+  with a 10 MB limit per file.
 - Extract transcript text and split it into 500-token chunks with 75-token overlap.
 - Create 736-dimensional embeddings through the configured embedding provider.
 - Keep original uploaded files under `storage/transcripts/` and store/search vectors in
@@ -25,7 +26,9 @@ other details without rereading long transcripts.
 Main endpoints:
 
 - `GET /api/v1/health`
-- Meeting CRUD under `/api/v1/meetings`; upload at `POST /api/v1/meetings/upload`
+- Meeting CRUD under `/api/v1/meetings`; upload one file at
+  `POST /api/v1/meetings/upload` or a batch at
+  `POST /api/v1/meetings/upload/batch`
 - Reindex at `POST /api/v1/meetings/{meeting_id}/index`; status at
   `GET /api/v1/meetings/{meeting_id}/index-status`; live status events at
   `GET /api/v1/meetings/{meeting_id}/index-status/events`
@@ -131,6 +134,8 @@ are returned and displayed.
 ## Indexing Flow
 
 1. A transcript is uploaded through the chat page or `/api/v1/meetings/upload`.
+   The batch endpoint `/api/v1/meetings/upload/batch` accepts up to five files per request,
+   with the 10 MB upload limit applied separately to each file.
 2. The loader extracts text and rejects unsupported, empty, or oversized files.
 3. `RecursiveCharacterTextSplitter` creates 500-token chunks with a 75-token overlap,
    using `cl100k_base`.

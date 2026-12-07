@@ -106,6 +106,96 @@ class TranscriptStorageTests(unittest.TestCase):
             self.assertEqual(response.json()["original_file_path"], str(stored_file))
             self.assertEqual(response.json()["cleaned_text_path"], str(cleaned_file))
 
+    def test_batch_upload_creates_one_meeting_per_file(self) -> None:
+        repository = InMemoryMeetingRepository()
+        application = FastAPI()
+        application.include_router(meetings_router, prefix="/api/v1")
+        application.dependency_overrides[get_meeting_repository] = lambda: repository
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            settings = Settings(
+                _env_file=None,
+                transcript_storage_directory=Path(temporary_directory) / "transcripts",
+            )
+            files = [
+                ("files", ("Planning.txt", b"Planning transcript.", "text/plain")),
+                ("files", ("Review.md", b"Review transcript.", "text/markdown")),
+            ]
+            with (
+                patch("app.api.routes.meetings.get_settings", return_value=settings),
+                patch(
+                    "app.api.routes.meetings.start_meeting_index",
+                    side_effect=lambda *args: repository.get(args[1].id),
+                ) as start_index,
+            ):
+                response = TestClient(application).post(
+                    "/api/v1/meetings/upload/batch",
+                    files=files,
+                )
+
+            self.assertEqual(response.status_code, 201)
+            meetings = response.json()
+            self.assertEqual(len(meetings), 2)
+            self.assertEqual(
+                [meeting["file_name"] for meeting in meetings],
+                ["Planning.txt", "Review.md"],
+            )
+            self.assertTrue(
+                all(meeting["indexing_status"] == "pending" for meeting in meetings)
+            )
+            self.assertEqual(start_index.call_count, 2)
+            for meeting in meetings:
+                stored_file = Path(meeting["original_file_path"])
+                self.assertTrue(stored_file.is_file())
+                self.assertTrue(Path(meeting["cleaned_text_path"]).is_file())
+
+    def test_batch_upload_rejects_more_than_five_files_before_creating_meetings(
+        self,
+    ) -> None:
+        repository = InMemoryMeetingRepository()
+        application = FastAPI()
+        application.include_router(meetings_router, prefix="/api/v1")
+        application.dependency_overrides[get_meeting_repository] = lambda: repository
+        files = [
+            ("files", (f"Meeting-{index}.txt", b"Transcript.", "text/plain"))
+            for index in range(6)
+        ]
+
+        response = TestClient(application).post(
+            "/api/v1/meetings/upload/batch",
+            files=files,
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("no more than 5", response.json()["detail"])
+        self.assertEqual(
+            repository.list(search=None, offset=0, limit=100)[1],
+            0,
+        )
+
+    def test_batch_upload_enforces_the_size_limit_for_each_file(self) -> None:
+        repository = InMemoryMeetingRepository()
+        application = FastAPI()
+        application.include_router(meetings_router, prefix="/api/v1")
+        application.dependency_overrides[get_meeting_repository] = lambda: repository
+        files = [
+            ("files", ("Small.txt", b"ok", "text/plain")),
+            ("files", ("Too-Large.txt", b"12345", "text/plain")),
+        ]
+
+        with patch("app.api.routes.meetings.MAX_UPLOAD_BYTES", 4):
+            response = TestClient(application).post(
+                "/api/v1/meetings/upload/batch",
+                files=files,
+            )
+
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("Too-Large.txt", response.json()["detail"])
+        self.assertEqual(
+            repository.list(search=None, offset=0, limit=100)[1],
+            0,
+        )
+
     def test_original_upload_bytes_are_saved_with_meeting_id_and_extension(self) -> None:
         content = b"\xef\xbb\xbfOriginal transcript bytes.\r\n"
         with tempfile.TemporaryDirectory() as temporary_directory:

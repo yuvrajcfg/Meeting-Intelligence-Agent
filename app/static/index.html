@@ -263,8 +263,10 @@
       text-transform: uppercase;
     }
     .file-details { min-width: 0; flex: 1; }
-    .file-name { overflow: hidden; color: #394760; font-size: .84rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-    .file-size { margin-top: 3px; color: #8994a6; font-size: .76rem; }
+    .file-list { display: grid; gap: 5px; max-height: 100px; overflow: auto; }
+    .selected-file-item { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+    .file-name { overflow: hidden; color: #394760; font-size: .82rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .file-size { flex: 0 0 auto; color: #8994a6; font-size: .74rem; }
     .remove-file {
       display: grid;
       width: 32px;
@@ -371,23 +373,20 @@
         </div>
         <form id="upload-form">
           <label id="drop-zone" class="drop-zone" for="transcript-file">
-            <input id="transcript-file" class="file-input" type="file" accept=".txt,.md,.pdf,.docx,.vtt">
+            <input id="transcript-file" class="file-input" type="file" accept=".txt,.md,.pdf,.docx,.vtt" multiple>
             <span class="drop-icon" aria-hidden="true">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
                 <path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4.25A1.75 1.75 0 0 0 6.75 20h10.5A1.75 1.75 0 0 0 19 18.25V14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </span>
-            <span class="drop-title">Drop your transcript here</span>
+            <span class="drop-title">Drop transcripts here</span>
             <span>or <span class="browse-copy">browse files</span></span>
-            <span class="file-hint">TXT, MD, PDF, DOCX, VTT &middot; 10 MB max</span>
+            <span class="file-hint">TXT, MD, PDF, DOCX, VTT &middot; Up to 5 files, 10 MB each</span>
           </label>
-          <div id="selected-file" class="selected-file" hidden>
-            <span id="file-badge" class="file-badge">TXT</span>
-            <span class="file-details">
-              <span id="file-name" class="file-name"></span>
-              <span id="file-size" class="file-size"></span>
-            </span>
-            <button id="remove-file" class="remove-file" type="button" aria-label="Remove selected file">
+          <div id="selected-files" class="selected-file" hidden>
+            <span id="file-badge" class="file-badge">FILES</span>
+            <span id="file-list" class="file-details file-list"></span>
+            <button id="remove-files" class="remove-file" type="button" aria-label="Remove selected files">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
               </svg>
@@ -397,7 +396,7 @@
             Upload and index
           </button>
         </form>
-        <p id="upload-status" class="upload-status" role="status" aria-live="polite">Your file will be indexed automatically after upload.</p>
+        <p id="upload-status" class="upload-status" role="status" aria-live="polite">Your files will be indexed automatically after upload.</p>
       </section>
 
       <section class="panel meetings-panel" aria-labelledby="meetings-title">
@@ -423,6 +422,7 @@
   <script>
     const apiPrefix = "__API_V1_PREFIX__";
     const maxUploadBytes = 10_000_000;
+    const maxUploadFiles = 5;
     const allowedExtensions = new Set(["txt", "md", "pdf", "docx", "vtt"]);
     const history = [];
     const messages = document.getElementById("messages");
@@ -432,12 +432,14 @@
     const uploadForm = document.getElementById("upload-form");
     const fileInput = document.getElementById("transcript-file");
     const dropZone = document.getElementById("drop-zone");
-    const selectedFilePanel = document.getElementById("selected-file");
+    const selectedFilesPanel = document.getElementById("selected-files");
+    const fileList = document.getElementById("file-list");
+    const fileBadge = document.getElementById("file-badge");
     const uploadButton = document.getElementById("upload-button");
     const uploadStatus = document.getElementById("upload-status");
     const statusStreams = new Map();
-    let selectedFile = null;
-    let recentlyUploadedMeetingId = null;
+    let selectedFiles = [];
+    let recentlyUploadedMeetingIds = new Set();
 
     questionInput.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
@@ -540,39 +542,64 @@
       uploadStatus.className = `upload-status ${kind}`.trim();
     }
 
-    function clearSelectedFile(message = "") {
-      selectedFile = null;
+    function clearSelectedFiles(message = "") {
+      selectedFiles = [];
       fileInput.value = "";
-      selectedFilePanel.hidden = true;
+      selectedFilesPanel.hidden = true;
+      fileList.replaceChildren();
       uploadButton.disabled = true;
       if (message) setUploadStatus(message, "error");
     }
 
-    function selectFile(file) {
-      if (!file) return;
-      const extension = file.name.split(".").pop().toLowerCase();
-      if (!allowedExtensions.has(extension)) {
-        clearSelectedFile("Choose a TXT, MD, PDF, DOCX, or VTT transcript.");
+    function selectFiles(files, append = false) {
+      const incomingFiles = Array.from(files || []);
+      if (!incomingFiles.length) return;
+      const nextFiles = append ? [...selectedFiles, ...incomingFiles] : incomingFiles;
+      if (nextFiles.length > maxUploadFiles) {
+        setUploadStatus("You can upload up to 5 files at once.", "error");
         return;
       }
-      if (file.size > maxUploadBytes) {
-        clearSelectedFile("This file is over the 10 MB limit. Choose a smaller file.");
-        return;
+      for (const file of nextFiles) {
+        const extension = file.name.split(".").pop().toLowerCase();
+        if (!allowedExtensions.has(extension)) {
+          setUploadStatus(
+            `"${file.name}" is unsupported. Choose TXT, MD, PDF, DOCX, or VTT files.`,
+            "error",
+          );
+          return;
+        }
+        if (file.size > maxUploadBytes) {
+          setUploadStatus(`"${file.name}" exceeds the 10 MB per-file limit.`, "error");
+          return;
+        }
       }
 
-      selectedFile = file;
-      document.getElementById("file-name").textContent = file.name;
-      document.getElementById("file-size").textContent = formatFileSize(file.size);
-      document.getElementById("file-badge").textContent = extension;
-      selectedFilePanel.hidden = false;
+      selectedFiles = nextFiles;
+      fileList.replaceChildren();
+      for (const file of selectedFiles) {
+        const item = document.createElement("span");
+        item.className = "selected-file-item";
+        const name = document.createElement("span");
+        name.className = "file-name";
+        name.textContent = file.name;
+        const size = document.createElement("span");
+        size.className = "file-size";
+        size.textContent = formatFileSize(file.size);
+        item.append(name, size);
+        fileList.appendChild(item);
+      }
+      fileBadge.textContent = `${selectedFiles.length} FILE${selectedFiles.length === 1 ? "" : "S"}`;
+      selectedFilesPanel.hidden = false;
       uploadButton.disabled = false;
-      setUploadStatus("Ready to upload. Indexing starts automatically afterward.");
+      setUploadStatus(
+        `Ready to upload ${selectedFiles.length} file${selectedFiles.length === 1 ? "" : "s"}.`,
+      );
     }
 
-    fileInput.addEventListener("change", () => selectFile(fileInput.files[0]));
-    document.getElementById("remove-file").addEventListener("click", () => {
-      clearSelectedFile();
-      setUploadStatus("Your file will be indexed automatically after upload.");
+    fileInput.addEventListener("change", () => selectFiles(fileInput.files));
+    document.getElementById("remove-files").addEventListener("click", () => {
+      clearSelectedFiles();
+      setUploadStatus("Your files will be indexed automatically after upload.");
     });
 
     for (const eventName of ["dragenter", "dragover"]) {
@@ -588,36 +615,35 @@
       });
     }
     dropZone.addEventListener("drop", (event) => {
-      selectFile(event.dataTransfer.files[0]);
+      selectFiles(event.dataTransfer.files, true);
     });
 
     uploadForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (!selectedFile) return;
-      if (selectedFile.size > maxUploadBytes) {
-        clearSelectedFile("This file is over the 10 MB limit. Choose a smaller file.");
-        return;
-      }
+      if (!selectedFiles.length) return;
 
       const body = new FormData();
-      body.append("file", selectedFile);
+      for (const file of selectedFiles) body.append("files", file);
       uploadButton.disabled = true;
-      setUploadStatus("Uploading and extracting transcript...");
+      setUploadStatus(
+        `Uploading and extracting ${selectedFiles.length} transcript${selectedFiles.length === 1 ? "" : "s"}...`,
+      );
       try {
-        const meeting = await api("/meetings/upload", { method: "POST", body });
-        selectedFile = null;
+        const meetings = await api("/meetings/upload/batch", { method: "POST", body });
+        selectedFiles = [];
         fileInput.value = "";
-        selectedFilePanel.hidden = true;
+        selectedFilesPanel.hidden = true;
+        fileList.replaceChildren();
+        recentlyUploadedMeetingIds = new Set(meetings.map((meeting) => meeting.id));
         setUploadStatus(
-          `Uploaded "${meeting.title}" (meeting #${meeting.id}); indexing ${meeting.indexing_status}.`,
+          `Uploaded ${meetings.length} transcript${meetings.length === 1 ? "" : "s"}; indexing started.`,
           "success",
         );
-        recentlyUploadedMeetingId = meeting.id;
         await refreshMeetings();
       } catch (error) {
         setUploadStatus(`Upload failed: ${error.message}`, "error");
       } finally {
-        uploadButton.disabled = selectedFile === null;
+        uploadButton.disabled = selectedFiles.length === 0;
       }
     });
 
@@ -639,7 +665,7 @@
     }
 
     function updateUploadIndexingStatus(meetingId, title, status) {
-      if (meetingId !== recentlyUploadedMeetingId) return;
+      if (!recentlyUploadedMeetingIds.has(meetingId)) return;
       if (status.status === "ready") {
         setUploadStatus(`"${title}" is indexed and ready.`, "success");
       } else if (status.status === "failed") {
