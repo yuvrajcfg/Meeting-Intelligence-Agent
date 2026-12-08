@@ -22,6 +22,13 @@ class InMemoryMeetingRepository:
         self._next_id = 1
         self._lock = Lock()
 
+    def restore(self, record: MeetingResponse) -> None:
+        with self._lock:
+            if record.id in self._meetings:
+                raise ValueError(f"Meeting {record.id} is already restored.")
+            self._meetings[record.id] = record
+            self._next_id = max(self._next_id, record.id + 1)
+
     def create(
         self,
         meeting: MeetingCreate,

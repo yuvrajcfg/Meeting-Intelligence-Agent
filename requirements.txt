@@ -14,3 +14,9 @@ python-multipart>=0.0.20,<1.0
 pypdf>=5.0,<7.0
 python-docx>=1.1,<2.0
 requests>=2.31,<3.0
+
+# Impeccable (npm package; not pip dependencies)
+# Node.js >=18.19.0
+# npm/npx
+# npx impeccable@4.13.1
+# URL scans also require Chrome, Chromium, or Edge
